@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "beamcaustic"
+version = "0.1.0"
+description = "Gaussian beam propagation (ABCD, M²) through lenses, mirrors and plates with a Qt GUI"
+requires-python = ">=3.10"
+dependencies = ["numpy", "matplotlib", "PySide6"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.scripts]
+beamcaustic = "beamcaustic.cli:main"
+
+[tool.setuptools]
+packages = ["beamcaustic"]

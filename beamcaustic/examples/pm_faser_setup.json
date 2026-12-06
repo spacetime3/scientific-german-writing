@@ -1,0 +1,17 @@
+{
+  "format": "beamcaustic",
+  "version": 1,
+  "title": "Setup für PM-Faser",
+  "beam": {
+    "wavelength_nm": 514.527,
+    "astigmatic": false,
+    "x": {"w0": 0.15, "z0": 0.0, "m2": 1.1},
+    "y": {"w0": 0.15, "z0": 0.0, "m2": 1.1}
+  },
+  "components": [
+    {"name": "L1", "type": "lens", "distance": 505, "ref": 0, "params": [250]},
+    {"name": "L2", "type": "lens", "distance": 600, "ref": 0, "params": [250]},
+    {"name": "L3", "type": "lens", "distance": 675, "ref": 0, "params": [-200]},
+    {"name": "P", "type": "plate", "distance": 1500, "ref": 0, "params": [1, 1, 0]}
+  ]
+}
