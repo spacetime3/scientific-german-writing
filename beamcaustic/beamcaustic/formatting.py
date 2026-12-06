@@ -38,4 +38,6 @@ def fmt_fixed(value: float, decimals: int, comma: bool = True) -> str:
     if math.isinf(value):
         return "∞" if value > 0 else "-∞"
     s = f"{value:.{decimals}f}"
+    if s.startswith("-") and float(s) == 0:
+        s = s[1:]  # no "-0,000"
     return s.replace(".", ",") if comma else s

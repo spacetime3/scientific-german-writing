@@ -16,14 +16,19 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QDialog,
     QDialogButtonBox, QDoubleSpinBox, QFileDialog, QFormLayout, QGridLayout,
     QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMainWindow,
-    QMessageBox, QPushButton, QSlider, QSplitter, QTableWidget,
+    QMessageBox, QPushButton, QSlider, QSpinBox, QSplitter, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from .beam import Beam, BeamAxis
-from .elements import ELEMENT_TYPES, LABEL_TO_KIND, Lens, make_element
+from .coupling import UPPER_BOUND_NOTE, Coupling
+from .elements import ELEMENT_TYPES, LABEL_TO_KIND, Fiber, Lens, Mirror, make_element
 from .formatting import fmt_fixed, fmt_number, parse_number, parse_params
-from .io import export_csv, load_setup, save_setup
+from .io import coupling_table, export_csv, load_setup, save_setup
+from .optimize import (OptimizationResult, Variable, get_value, optimize_coupling,
+                       set_value)
+from .plotting import (FIBER_COLOR, coupling_title, draw_fiber, label_offsets,
+                       setup_axes)
 from .system import Component, Result, Setup
 
 APP_NAME = "BeamCaustic"
@@ -268,8 +273,9 @@ class CausticPanel(QWidget):
         top.addWidget(self.show_waists, 1, 6)
         top.setColumnStretch(4, 1)
 
-        self.fig = Figure(figsize=(7, 4), dpi=90, tight_layout=True)
+        self.fig = Figure(figsize=(7, 4), dpi=90, layout="constrained")
         self.ax = self.fig.add_subplot(111)
+        self.zoom_ax = None
         self.canvas = FigureCanvasQTAgg(self.fig)
         lay = QVBoxLayout(self)
         lay.addLayout(top)
@@ -317,15 +323,15 @@ class CausticPanel(QWidget):
             return comp.distance
         return comp.element.values[int(qty[1:])]
 
-    def _set_value(self, setup: Setup, i: int, qty: str, value: float) -> None:
-        comp = setup.components[i]
-        if qty == "distance":
-            comp.distance = value
-        else:
-            vals = list(comp.element.values)
-            vals[int(qty[1:])] = value
-            n = max(comp.element.min_params, comp.element._given, int(qty[1:]) + 1)
-            comp.element = make_element(comp.element.kind, vals[:n])
+    @staticmethod
+    def _set_value(setup: Setup, i: int, qty: str, value: float) -> None:
+        set_value(setup, i, qty, value)
+
+    def set_preview(self, setup: Setup | None) -> None:
+        """Show an externally computed setup (e.g. optimiser result) as preview."""
+        self.preview = setup
+        self.redraw()
+        self.preview_changed.emit()
 
     def _on_selection(self) -> None:
         if self._busy:
@@ -372,6 +378,8 @@ class CausticPanel(QWidget):
                 lo, hi = 1.0, max(4.0, v)
             elif "Länge" in name:
                 lo = 0.0
+            elif "MFD" in name:
+                lo, hi = 0.1, max(2 * v, 20.0)
         self._busy = True
         self.slider.setRange(int(round(lo * self._scale)), int(round(hi * self._scale)))
         self.slider.setValue(int(round(v * self._scale)))
@@ -433,16 +441,17 @@ class CausticPanel(QWidget):
 
     # ---------------------------------------------------------------- plot
     def redraw(self) -> None:
-        ax = self.ax
-        ax.clear()
         setup = self.active_setup()
-        if setup is None:
+        try:
+            res = setup.propagate() if setup is not None else None
+        except ValueError as exc:
+            self.ax, self.zoom_ax = setup_axes(self.fig, False)
+            self.ax.text(0.5, 0.5, str(exc), ha="center", transform=self.ax.transAxes)
             self.canvas.draw_idle()
             return
-        try:
-            res = setup.propagate()
-        except ValueError as exc:
-            ax.text(0.5, 0.5, str(exc), ha="center", transform=ax.transAxes)
+        self.ax, self.zoom_ax = setup_axes(self.fig, res is not None and res.coupling is not None)
+        ax = self.ax
+        if res is None:
             self.canvas.draw_idle()
             return
         z0, z1 = setup.z_extent(res)
@@ -453,7 +462,7 @@ class CausticPanel(QWidget):
 
         ax.plot(z, wx, color="#1a9e1a", lw=1.6, label="x")
         ax.plot(z, -wx, color="#1a9e1a", lw=1.6)
-        if setup.beam.astigmatic or setup.components and not np.allclose(wx, wy):
+        if setup.beam.astigmatic or setup.components and not np.allclose(wx, wy, equal_nan=True):
             ax.plot(z, wy, color="#1f5fbf", lw=1.4, ls="--", label="y")
             ax.plot(z, -wy, color="#1f5fbf", lw=1.4, ls="--")
             ax.legend(loc="upper left", fontsize=8)
@@ -461,17 +470,21 @@ class CausticPanel(QWidget):
 
         wmax = float(np.nanmax(np.maximum(wx, wy))) if len(z) else 1.0
         sel = self.comp_box.currentIndex()
+        levels = label_offsets(res.positions, z1 - z0)
         for i, comp in enumerate(setup.components):
             p = res.positions[i]
             length = comp.element.length()
             lw = 2.6 if i == sel else 1.6
-            color = "#d02020" if (i == sel and self.preview is not None) else "k"
+            base = FIBER_COLOR if isinstance(comp.element, Fiber) else "k"
+            if isinstance(comp.element, Fiber):
+                lw += 1.0
+            color = "#d02020" if (i == sel and self.preview is not None) else base
             if length > 0:
                 ax.axvspan(p, p + length, color="#9ecae1", alpha=0.5)
             ax.axvline(p, color=color, lw=lw)
             if length > 0:
                 ax.axvline(p + length, color=color, lw=lw)
-            ax.annotate(comp.name, (p, -wmax * 0.82), xytext=(2, 0),
+            ax.annotate(comp.name, (p, -wmax * (0.82 - 0.12 * levels[i])), xytext=(2, 0),
                         textcoords="offset points", fontsize=8)
 
         if self.show_waists.isChecked():
@@ -479,11 +492,12 @@ class CausticPanel(QWidget):
 
         ax.set_xlim(z0, z1)
         ax.set_ylim(-wmax * 1.15, wmax * 1.15)
+        draw_fiber(ax, setup, res, z0, self.zoom_ax)
         ax.set_xlabel("z [mm]", fontsize=9)
         ax.set_ylabel("w [mm]", fontsize=9)
         ax.tick_params(labelsize=8)
         ax.grid(True, color="#dddddd", lw=0.6)
-        title = setup.title or ""
+        title = "   ".join(t for t in (setup.title, coupling_title(res)) if t)
         if self.preview is not None:
             title = (title + "  " if title else "") + "(Vorschau)"
         ax.set_title(title, fontsize=9)
@@ -514,6 +528,9 @@ class CausticPanel(QWidget):
             return
         setup, res = self._last
         wx, wy = setup.caustic(np.array([event.xdata]), res)
+        if not np.isfinite(wx[0]):
+            self.hover.emit(f"z = {fmt_fixed(event.xdata, 2)} mm   (hinter der Faser)")
+            return
         txt = f"z = {fmt_fixed(event.xdata, 2)} mm   w_x = {fmt_fixed(wx[0], 4)} mm"
         if setup.beam.astigmatic or abs(wx[0] - wy[0]) > 1e-12:
             txt += f"   w_y = {fmt_fixed(wy[0], 4)} mm"
@@ -572,6 +589,243 @@ class BeamInfoTable(QTableWidget):
                 self.setItem(r, c, it)
 
 
+# ========================================================== coupling table
+class CouplingPanel(QWidget):
+    """Fiber coupling efficiency (shown next to the beam info table)."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.title = QLabel()
+        self.table = QTableWidget(0, 3)
+        self.table.setHorizontalHeaderLabels(["X", "Y", "Gesamt"])
+        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.verticalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.note = QLabel()
+        self.note.setWordWrap(True)
+        self.note.setStyleSheet("color: #a05000;")
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(self.title)
+        lay.addWidget(self.table, 1)
+        lay.addWidget(self.note)
+
+    def show_coupling(self, c: Coupling | None) -> None:
+        self.setVisible(c is not None)
+        if c is None:
+            self.table.setRowCount(0)
+            return
+        self.title.setText(f"<b>Faserkopplung {c.name}</b> (z = {fmt_number(c.z, 9)} mm)")
+        rows = coupling_table(c)
+        self.table.setRowCount(len(rows))
+        self.table.setVerticalHeaderLabels([r[0] for r in rows])
+        for r, (label, *vals) in enumerate(rows):
+            digits = 2 if label.startswith(("ROC", "η")) else 3
+            for col, v in enumerate(vals):
+                text = v if isinstance(v, str) else fmt_fixed(v, digits)
+                it = QTableWidgetItem(text)
+                it.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                if r == 0:
+                    f = it.font()
+                    f.setBold(True)
+                    it.setFont(f)
+                self.table.setItem(r, col, it)
+        self.note.setText(UPPER_BOUND_NOTE if c.upper_bound else "")
+        self.note.setVisible(c.upper_bound)
+
+
+# ======================================================= optimiser dialog
+class OptimizeDialog(QDialog):
+    """Free positions (and optionally focal lengths) to maximise the coupling.
+
+    The result is shown as preview in the caustic plot; "Übernehmen" writes
+    it into the component table."""
+
+    COLS = ["Frei", "Komponente", "Größe", "Aktuell", "Min", "Max", "Ergebnis"]
+
+    def __init__(self, window: "MainWindow"):
+        super().__init__(window)
+        self.setWindowTitle("Kopplung optimieren")
+        self.window_ = window
+        self.setup = window.setup
+        self.result: OptimizationResult | None = None
+        self._rows: list[tuple[int, str]] = []
+
+        self.table = QTableWidget(0, len(self.COLS))
+        self.table.setHorizontalHeaderLabels(self.COLS)
+        self.table.verticalHeader().setVisible(False)
+        self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
+        self.table.horizontalHeader().setStretchLastSection(True)
+        self._fill()
+
+        self.grid = QSpinBox()
+        self.grid.setRange(10, 200000)
+        self.grid.setSingleStep(500)
+        self.grid.setValue(3000)
+        self.grid.setToolTip("Gesamtzahl der Punkte der groben Rastersuche")
+        self.info = QLabel()
+        self.info.setWordWrap(True)
+        self._show_start()
+
+        self.run_btn = QPushButton("Optimieren")
+        self.apply_btn = QPushButton("Übernehmen")
+        self.apply_btn.setToolTip("Ergebnis in die Komponententabelle schreiben")
+        self.apply_btn.setEnabled(False)
+        self.discard_btn = QPushButton("Verwerfen")
+        close_btn = QPushButton("Schließen")
+        self.run_btn.clicked.connect(self.run)
+        self.apply_btn.clicked.connect(self.apply)
+        self.discard_btn.clicked.connect(self.discard)
+        close_btn.clicked.connect(self.reject)
+
+        form = QFormLayout()
+        form.addRow("Rasterpunkte (grob):", self.grid)
+        buttons = QHBoxLayout()
+        for b in (self.run_btn, self.apply_btn, self.discard_btn):
+            buttons.addWidget(b)
+        buttons.addStretch(1)
+        buttons.addWidget(close_btn)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel(
+            "Gewählte Größen werden innerhalb der Grenzen frei gegeben. Ablauf: "
+            "grobe Rastersuche, dann lokale Optimierung (scipy)."))
+        lay.addWidget(self.table, 1)
+        lay.addLayout(form)
+        lay.addWidget(self.info)
+        lay.addLayout(buttons)
+        self.resize(700, 420)
+
+    # ---------------------------------------------------------------- table
+    def _fill(self) -> None:
+        setup = self.setup
+        positions = setup.positions()
+        res = setup.propagate()
+        fiber = res.coupling.index if res.coupling else None
+        ordered = sorted(positions)
+        for i, comp in enumerate(setup.components):
+            if fiber is not None and positions[i] > positions[fiber]:
+                continue  # behind the fiber: no influence
+            entries = [("distance", "Position [mm]" if comp.ref == 0
+                        else f"Abstand zu ({comp.ref}) [mm]")]
+            if isinstance(comp.element, Lens):
+                entries.append(("p0", "Brennweite [mm]"))
+            elif isinstance(comp.element, Mirror) and comp.element.values[0] not in (0,):
+                entries.append(("p0", "ROC [mm]"))
+            for qty, label in entries:
+                v = get_value(setup, i, qty)
+                if qty == "distance":
+                    lo, hi = v - 50.0, v + 50.0
+                    if comp.ref == 0:
+                        k = ordered.index(positions[i])
+                        prev = ordered[k - 1] if k > 0 else -math.inf
+                        nxt = ordered[k + 1] if k + 1 < len(ordered) else math.inf
+                        lo, hi = max(lo, prev), min(hi, nxt)
+                else:
+                    lo, hi = sorted((v / 2.0, v * 2.0))
+                self._add_row(i, qty, f"({i + 1}) {comp.name}", label, v, lo, hi)
+
+    def _add_row(self, i, qty, name, label, v, lo, hi) -> None:
+        r = self.table.rowCount()
+        self.table.insertRow(r)
+        chk = QTableWidgetItem()
+        chk.setFlags(Qt.ItemIsUserCheckable | Qt.ItemIsEnabled)
+        chk.setCheckState(Qt.Unchecked)
+        self.table.setItem(r, 0, chk)
+        for col, text, editable in ((1, name, False), (2, label, False),
+                                    (3, fmt_number(v, 9), False),
+                                    (4, fmt_number(lo, 9), True),
+                                    (5, fmt_number(hi, 9), True), (6, "", False)):
+            it = QTableWidgetItem(text)
+            if not editable:
+                it.setFlags(it.flags() & ~Qt.ItemIsEditable)
+            self.table.setItem(r, col, it)
+        self._rows.append((i, qty))
+
+    def set_free(self, index: int, qty: str, free: bool = True,
+                 lo: float | None = None, hi: float | None = None) -> None:
+        """Select a variable programmatically (used by tests and scripts)."""
+        r = self._rows.index((index, qty))
+        self.table.item(r, 0).setCheckState(Qt.Checked if free else Qt.Unchecked)
+        if lo is not None:
+            self.table.item(r, 4).setText(fmt_number(lo, 9))
+        if hi is not None:
+            self.table.item(r, 5).setText(fmt_number(hi, 9))
+
+    def variables(self) -> list[Variable]:
+        out = []
+        for r, (i, qty) in enumerate(self._rows):
+            if self.table.item(r, 0).checkState() != Qt.Checked:
+                continue
+            lo = parse_number(self.table.item(r, 4).text())
+            hi = parse_number(self.table.item(r, 5).text())
+            out.append(Variable(i, qty, lo, hi))
+        return out
+
+    # -------------------------------------------------------------- actions
+    def _show_start(self) -> None:
+        c = self.setup.propagate().coupling
+        self.info.setText(f"Aktuell: {c.summary()}" if c else "Keine Faser im Aufbau.")
+
+    def run(self) -> None:
+        try:
+            variables = self.variables()
+            if not variables:
+                raise ValueError("Bitte mindestens eine Größe als frei markieren.")
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            try:
+                self.result = optimize_coupling(self.setup, variables, self.grid.value())
+            finally:
+                QApplication.restoreOverrideCursor()
+        except ValueError as exc:
+            QMessageBox.warning(self, "Optimierung nicht möglich", str(exc))
+            return
+        res = self.result
+        for r, (i, qty) in enumerate(self._rows):
+            self.table.item(r, 6).setText("")
+        for var, val in zip(res.variables, res.values):
+            r = self._rows.index((var.index, var.qty))
+            self.table.item(r, 6).setText(fmt_number(val, 7))
+        c = res.setup.propagate().coupling
+        text = (f"η: {fmt_fixed(res.eta_start * 100, 2)} % → "
+                f"<b>{fmt_fixed(res.eta * 100, 2)} %</b>  "
+                f"({res.grid_points} Rasterpunkte, {res.evaluations} Auswertungen)")
+        if c is not None:
+            text += (f"<br>Taillengröße {fmt_fixed(c.eta_size * 100, 2)} %, "
+                     f"Taillenlage {fmt_fixed(c.eta_pos * 100, 2)} %")
+            if c.upper_bound:
+                text += "<br>Obergrenze, da M² > 1."
+        if res.notes:
+            text += "<br>Achtung: " + "; ".join(res.notes)
+        self.info.setText(text)
+        self.apply_btn.setEnabled(True)
+        self.window_.caustic.set_preview(copy.deepcopy(res.setup))
+
+    def apply(self) -> None:
+        if self.result is None:
+            return
+        self.window_.apply_values(
+            [(v.index, v.qty, val) for v, val in zip(self.result.variables, self.result.values)])
+        self.result = None
+        self.apply_btn.setEnabled(False)
+        for r in range(self.table.rowCount()):
+            i, qty = self._rows[r]
+            self.table.item(r, 3).setText(fmt_number(get_value(self.setup, i, qty), 9))
+        self._show_start()
+
+    def discard(self) -> None:
+        self.result = None
+        self.apply_btn.setEnabled(False)
+        for r in range(self.table.rowCount()):
+            self.table.item(r, 6).setText("")
+        self.window_.caustic.discard()
+        self._show_start()
+
+    def reject(self) -> None:
+        if self.result is not None:
+            self.window_.caustic.discard()
+        super().reject()
+
+
 # ============================================================= main window
 class MainWindow(QMainWindow):
     def __init__(self, setup: Setup | None = None, path: str | None = None):
@@ -583,6 +837,8 @@ class MainWindow(QMainWindow):
         self.table = ComponentTable(self.setup)
         self.caustic = CausticPanel()
         self.info = BeamInfoTable()
+        self.coupling = CouplingPanel()
+        self.coupling_label = QLabel()
 
         top = QSplitter(Qt.Horizontal)
         top.addWidget(self.table)
@@ -590,7 +846,11 @@ class MainWindow(QMainWindow):
         top.setSizes([620, 780])
         main = QSplitter(Qt.Vertical)
         main.addWidget(top)
-        main.addWidget(self.info)
+        bottom = QSplitter(Qt.Horizontal)
+        bottom.addWidget(self.info)
+        bottom.addWidget(self.coupling)
+        bottom.setSizes([1050, 400])
+        main.addWidget(bottom)
         main.setSizes([480, 260])
         self.setCentralWidget(main)
 
@@ -601,6 +861,7 @@ class MainWindow(QMainWindow):
         self.caustic.commit.connect(self._on_commit)
         self.caustic.hover.connect(lambda m: self.statusBar().showMessage(m))
 
+        self.statusBar().addPermanentWidget(self.coupling_label)
         self._build_menu()
         self.resize(1450, 800)
         self._reload_all()
@@ -637,6 +898,8 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("&Analyse")
         act(m, "Strahl-Einstellungen…", self.edit_beam, "Ctrl+B")
         act(m, "Titel des Setups…", self.edit_title)
+        m.addSeparator()
+        act(m, "Kopplung optimieren…", self.optimize_coupling, "Ctrl+K")
 
         m = self.menuBar().addMenu("&Hilfe")
         act(m, "Über", self.about)
@@ -661,8 +924,15 @@ class MainWindow(QMainWindow):
         except ValueError as exc:
             self.statusBar().showMessage(str(exc), 8000)
             self.info.show_result(None)
+            self.coupling.show_coupling(None)
+            self.coupling_label.setText("")
             return
         self.info.show_result(res)
+        c = res.coupling
+        self.coupling.show_coupling(c)
+        self.coupling_label.setText(
+            "" if c is None else
+            ("Vorschau – " if self.caustic.preview is not None else "") + c.summary())
         if res.warnings:
             self.statusBar().showMessage("Warnung: " + "; ".join(res.warnings), 8000)
 
@@ -677,17 +947,37 @@ class MainWindow(QMainWindow):
             self.caustic.select_component(idx)
 
     def _on_commit(self, i: int, qty: str, value: float) -> None:
-        self.caustic._set_value(self.setup, i, qty, value)
+        self.apply_values([(i, qty, value)])
+
+    def apply_values(self, changes: list[tuple[int, str, float]]) -> None:
+        """Write (component index, quantity, value) into the setup."""
+        for i, qty, value in changes:
+            set_value(self.setup, i, qty, value)
         self.table.refresh()
         self._on_model_changed()
-        self.statusBar().showMessage("Wert übernommen", 3000)
+        self.statusBar().showMessage(
+            "Wert übernommen" if len(changes) == 1 else "Werte übernommen", 3000)
+
+    def optimize_coupling(self) -> None:
+        try:
+            has_fiber = self.setup.propagate().coupling is not None
+        except ValueError as exc:
+            QMessageBox.warning(self, APP_NAME, str(exc))
+            return
+        if not has_fiber:
+            QMessageBox.information(
+                self, "Kopplung optimieren",
+                "Der Aufbau enthält keine Faser. Bitte zuerst eine Faser hinzufügen "
+                "(Komponenten → Faser hinzufügen).")
+            return
+        OptimizeDialog(self).exec()
 
     # ------------------------------------------------------------- actions
     def add_component(self, kind: str) -> None:
         res = self.setup.propagate() if self.setup.components else None
         z = (res.rows[-1].z + 100.0) if res and res.rows else 100.0
         cls = ELEMENT_TYPES[kind]
-        prefix = {"lens": "L", "mirror": "M", "plate": "P"}[kind]
+        prefix = {"lens": "L", "mirror": "M", "plate": "P", "fiber": "F"}[kind]
         n = sum(1 for c in self.setup.components if c.element.kind == kind) + 1
         self.setup.components.append(Component(f"{prefix}{n}", cls([]), z))
         self.table.refresh()
@@ -809,7 +1099,8 @@ class MainWindow(QMainWindow):
         QMessageBox.about(
             self, APP_NAME,
             f"<b>{APP_NAME}</b><br>Gaußsche Strahlausbreitung (ABCD-Matrizen, M²)"
-            "<br>Linsen, Spiegel (mit AOI) und planparallele Platten.",
+            "<br>Linsen, Spiegel (mit AOI), planparallele Platten und"
+            " Faserkopplung mit Optimierer.",
         )
 
     def closeEvent(self, event) -> None:  # noqa: N802

@@ -168,8 +168,44 @@ class Plate(Element):
         return free_space(d_x * frac), free_space(d_y * frac)
 
 
+@dataclass
+class Fiber(Element):
+    """Single-mode fiber end face: end point of the beam path.
+
+    The fiber mode is a Gaussian with waist radius MFD/2 located at the end
+    face, i.e. with a plane wavefront there. Optional MFD_y for an elliptical
+    mode. Optically the face does not change q; propagation stops here."""
+
+    kind: ClassVar[str] = "fiber"
+    label: ClassVar[str] = "Faser"
+    param_spec: ClassVar = (("MFD [µm]", 3.3), ("MFD_y [µm]", math.nan))
+    min_params: ClassVar[int] = 1
+
+    def validate(self) -> None:
+        if not self.values[0] > 0:
+            raise ValueError("MFD muss > 0 sein")
+        if not math.isnan(self.values[1]) and not self.values[1] > 0:
+            raise ValueError("MFD_y muss > 0 sein")
+
+    @property
+    def mfd_x(self) -> float:
+        return self.values[0]
+
+    @property
+    def mfd_y(self) -> float:
+        my = self.values[1]
+        return self.mfd_x if math.isnan(my) else my
+
+    def mode_radii(self) -> tuple[float, float]:
+        """Mode field radii w_f = MFD/2 in mm for x and y."""
+        return self.mfd_x / 2 * 1e-3, self.mfd_y / 2 * 1e-3
+
+    def matrices(self) -> tuple[Matrix, Matrix]:
+        return IDENTITY, IDENTITY
+
+
 ELEMENT_TYPES: dict[str, type[Element]] = {
-    cls.kind: cls for cls in (Lens, Mirror, Plate)
+    cls.kind: cls for cls in (Lens, Mirror, Plate, Fiber)
 }
 LABEL_TO_KIND = {cls.label: kind for kind, cls in ELEMENT_TYPES.items()}
 

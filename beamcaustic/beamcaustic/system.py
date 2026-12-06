@@ -11,7 +11,8 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from .beam import Beam, BeamState, apply_abcd, beam_radius, NM_TO_MM
-from .elements import Element
+from .coupling import Coupling, axis_coupling
+from .elements import Element, Fiber
 
 
 @dataclass
@@ -55,6 +56,8 @@ class Result:
     positions: list[float]  # absolute z of each component (table order)
     order: list[int]  # propagation order (component indices)
     warnings: list[str] = field(default_factory=list)
+    coupling: Coupling | None = None  # set if the path ends at a fiber
+    end_z: float = math.inf  # end of the beam path (fiber end face)
 
 
 @dataclass
@@ -97,6 +100,7 @@ class Setup:
         qx, qy = bx.q_at(z, lam), by.q_at(z, lam)
         rows: list[InfoRow] = []
         segments: list[Segment] = []
+        coupling: Coupling | None = None
 
         def state(zz: float, q1: complex, q2: complex) -> tuple[BeamState, BeamState]:
             return BeamState(zz, q1, lam, bx.m2), BeamState(zz, q2, lam, by.m2)
@@ -104,6 +108,11 @@ class Setup:
         for i in order:
             comp = self.components[i]
             p = positions[i]
+            if coupling is not None:
+                warnings.append(
+                    f"{comp.name} liegt hinter der Faser {coupling.name} und wird ignoriert"
+                )
+                continue
             if p < z - 1e-9:
                 warnings.append(
                     f"{comp.name} (z={p:g} mm) überlappt mit dem vorherigen Element"
@@ -115,6 +124,11 @@ class Setup:
             z = max(z, p)
             sx, sy = state(z, qx, qy)
             rows.append(InfoRow(comp.name, i, "in", sx, sy))
+            if isinstance(comp.element, Fiber):
+                wfx, wfy = comp.element.mode_radii()
+                coupling = Coupling(comp.name, i, z, axis_coupling(sx, wfx),
+                                    axis_coupling(sy, wfy))
+                continue
 
             mx, my = comp.element.matrices()
             length = comp.element.length()
@@ -125,6 +139,8 @@ class Setup:
             sx, sy = state(z, qx, qy)
             rows.append(InfoRow(comp.name, i, "out", sx, sy))
 
+        if coupling is not None:  # the beam path ends at the fiber face
+            return Result(rows, segments, positions, order, warnings, coupling, z)
         # trailing free-space segment, open ended
         segments.append(Segment(z, math.inf, qx, qy))
         return Result(rows, segments, positions, order, warnings)
@@ -141,10 +157,13 @@ class Setup:
         bx, by = self.beam.axis("x"), self.beam.axis("y")
         wx = np.empty_like(z, dtype=float)
         wy = np.empty_like(z, dtype=float)
-        z_first = res.segments[0].z_start if res.segments else 0.0
+        z_first = res.segments[0].z_start if res.segments else res.end_z
 
         for k, zz in enumerate(z):
-            if zz < z_first:  # before the first plane: initial beam
+            if zz > res.end_z + 1e-9:
+                wx[k] = wy[k] = math.nan  # behind the fiber face
+                continue
+            if zz < z_first or not res.segments:  # before the first plane: initial beam
                 qx = bx.q_at(zz, self.beam.wavelength_nm)
                 qy = by.q_at(zz, self.beam.wavelength_nm)
             else:

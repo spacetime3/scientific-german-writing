@@ -8,6 +8,7 @@ import math
 from pathlib import Path
 
 from .beam import Beam, BeamAxis
+from .coupling import UPPER_BOUND_NOTE, Coupling
 from .elements import make_element
 from .system import Component, Result, Setup
 
@@ -118,14 +119,44 @@ def info_table(result: Result) -> list[list[float | str]]:
     return table
 
 
+COUPLING_HEADER = ["Kopplung", "X", "Y", "Gesamt"]
+
+
+def coupling_table(c: Coupling) -> list[list[float | str]]:
+    """Rows (label, x, y, total) describing the fiber coupling.
+
+    Efficiencies in %, lengths in µm or mm as given in the label. Entries
+    without a meaningful total are ``""``."""
+    return [
+        ["η [%]", c.x.eta * 100, c.y.eta * 100, c.eta * 100],
+        ["η Taillengröße [%]", c.x.eta_size * 100, c.y.eta_size * 100, c.eta_size * 100],
+        ["η Taillenlage [%]", c.x.eta_pos * 100, c.y.eta_pos * 100, c.eta_pos * 100],
+        ["Modenfeldradius MFD/2 [µm]", c.x.wf * 1e3, c.y.wf * 1e3, ""],
+        ["Strahlradius an Endfläche [µm]", c.x.w * 1e3, c.y.w * 1e3, ""],
+        ["ROC an Endfläche [mm]", c.x.roc, c.y.roc, ""],
+        ["Taillenradius [µm]", c.x.w0 * 1e3, c.y.w0 * 1e3, ""],
+        ["Taillenabstand (+ = vor Endfläche) [µm]", c.x.dz * 1e3, c.y.dz * 1e3, ""],
+    ]
+
+
+def _csv_value(v) -> str:
+    if isinstance(v, str):
+        return v
+    return "inf" if math.isinf(v) else f"{v:.10g}".replace(".", ",")
+
+
 def export_csv(result: Result, path: str | Path, delimiter: str = ";") -> None:
     with open(path, "w", newline="", encoding="utf-8") as fh:
         w = csv.writer(fh, delimiter=delimiter)
         w.writerow(INFO_HEADER)
         for row in info_table(result):
-            w.writerow([
-                v if isinstance(v, str) else (
-                    "inf" if math.isinf(v) else f"{v:.10g}".replace(".", ",")
-                )
-                for v in row
-            ])
+            w.writerow([_csv_value(v) for v in row])
+        c = result.coupling
+        if c is not None:
+            w.writerow([])
+            w.writerow([f"{COUPLING_HEADER[0]} in {c.name} (z = {_csv_value(c.z)} mm)",
+                        *COUPLING_HEADER[1:]])
+            for row in coupling_table(c):
+                w.writerow([_csv_value(v) for v in row])
+            if c.upper_bound:
+                w.writerow([UPPER_BOUND_NOTE])

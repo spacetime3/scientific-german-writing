@@ -1,0 +1,20 @@
+{
+  "format": "beamcaustic",
+  "version": 1,
+  "_kommentar": "MFD 3,3 µm ist ein PLATZHALTER: den echten MFD der eigenen PM-Faser als Parameter der Komponente 'Faser' eintragen.",
+  "title": "PM-Faser-Kopplung (MFD 3,3 µm = Platzhalter)",
+  "beam": {
+    "wavelength_nm": 514.527,
+    "astigmatic": false,
+    "x": {"w0": 0.15, "z0": 0.0, "m2": 1.1},
+    "y": {"w0": 0.15, "z0": 0.0, "m2": 1.1}
+  },
+  "components": [
+    {"name": "L1", "type": "lens", "distance": 505, "ref": 0, "params": [250]},
+    {"name": "L2", "type": "lens", "distance": 600, "ref": 0, "params": [250]},
+    {"name": "L3", "type": "lens", "distance": 675, "ref": 0, "params": [-200]},
+    {"name": "P", "type": "plate", "distance": 1500, "ref": 0, "params": [1, 1, 0]},
+    {"name": "FK", "type": "lens", "distance": 1550, "ref": 0, "params": [11]},
+    {"name": "Faser", "type": "fiber", "distance": 11.16, "ref": 5, "params": [3.3]}
+  ]
+}
