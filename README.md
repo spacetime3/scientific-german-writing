@@ -81,7 +81,7 @@ It is tuned for **physics, electrical and mechanical engineering, medical techno
 
 **Claude.ai / Claude Desktop:** download `scientific-german-writing.skill` from the [latest release](https://github.com/spacetime3/scientific-german-writing/releases/latest) and upload it under *Settings → Capabilities → Skills*.
 
-The helper scripts need Python ≥ 3.8 and no extra packages. Without Python, the skill follows the same rules manually.
+The helper scripts need Python ≥ 3.10 and no extra packages. Without Python, the skill follows the same rules manually.
 
 ## Usage
 
