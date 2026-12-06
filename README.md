@@ -2,6 +2,7 @@
 
 **A Claude skill that edits German scientific texts like a careful technical copy editor: it removes filler and AI-style boilerplate, tightens sentences, and never touches your equations, numbers, units or citations.**
 
+[![Tests](https://github.com/spacetime3/scientific-german-writing/actions/workflows/tests.yml/badge.svg)](https://github.com/spacetime3/scientific-german-writing/actions/workflows/tests.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 ![Language: German](https://img.shields.io/badge/texts-Deutsch-black)
 ![Claude Code plugin](https://img.shields.io/badge/Claude%20Code-plugin-orange)
